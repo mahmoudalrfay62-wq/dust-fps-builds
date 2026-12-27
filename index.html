@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>DUST — شوتر منظور أول</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23e8551a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./src/style.css">
+<script type="importmap">
+{"imports":{
+  "three":"./assets/lib/three.module.js",
+  "three/addons/":"./assets/lib/jsm/",
+  "three-mesh-bvh":"./assets/lib/three-mesh-bvh.js"
+}}
+</script>
+</head>
+<body>
+<div id="app">
+<canvas id="c"></canvas>
+
+<!-- ======================= HUD ======================= -->
+<div id="hud" class="hidden">
+  <div id="vignette"></div>
+  <div id="dmgFlash"></div>
+
+  <div id="topbar">
+    <div id="scoreBox" dir="ltr"><span id="scoreYou">0</span><span class="sep">:</span><span id="scoreThem">0</span><span class="lbl">أنت / الأعداء</span></div>
+    <div id="timer">05:00</div>
+  </div>
+
+  <div id="killfeed"></div>
+
+  <div id="crosshair"><svg viewBox="0 0 48 48" aria-hidden="true">
+    <g fill="none" stroke="#eef3f7" stroke-width="1.7" stroke-linecap="round">
+      <path d="M5 24 H19"/><path d="M29 24 H43"/><path d="M24 5 V19"/><path d="M24 29 V43"/>
+    </g>
+    <g fill="#eef3f7">
+      <path d="M19 20.9 L23.4 24 L19 27.1 Z"/><path d="M29 20.9 L24.6 24 L29 27.1 Z"/>
+      <path d="M20.9 19 L24 23.4 L27.1 19 Z"/><path d="M20.9 29 L24 24.6 L27.1 29 Z"/>
+    </g>
+  </svg></div>
+  <div id="hitmarker"><img src="./assets/ui/crosshair/crosshair-036.png" alt=""></div>
+
+  <div id="bottomLeft">
+    <div class="statRow"><span class="statLbl" id="statLbl">صحة</span><span id="hpVal">100</span></div>
+    <div class="bar"><i id="hpBar"></i></div>
+  </div>
+
+  <div id="bottomRight"><div id="ammoScrim"></div>
+    <div id="ammoBig"><span id="ammoMag">30</span><span id="ammoSlash">/</span><span id="ammoRes">90</span></div>
+    <div id="wname">RIFLE</div>
+  </div>
+
+  <div id="reloadHint" class="hidden">إعادة تعبئة…</div>
+
+  <!-- voice chat: the same WebRTC connection that carries the game, so it works on a hotspot -->
+  <div id="micWrap" class="hidden">
+    <button id="btnMic" aria-label="مايك"><img class="bi" src="./assets/ui/btn/microphone.svg" alt=""></button>
+    <span id="micStat">المايك مقفول</span>
+  </div>
+  <audio id="peerAudio" autoplay playsinline></audio>
+  <div id="aim"><div id="aimVig"></div><div id="aimRing"></div><img id="aimRet" src="./assets/ui/crosshair/crosshair-036.png" alt=""></div>
+  <div id="scope"><div id="scopeRing"></div><img id="scopeRet" src="./assets/ui/crosshair/crosshair-036.png" alt=""></div>
+
+  <div id="settings" class="hidden">
+    <div class="setHead">إعدادات الزراير<button id="setClose">✕</button></div>
+    <div id="setList"></div>
+    <div class="setRow"><label>الحجم</label><input id="setSize" type="range" min="40" max="170" step="2"><span id="setSizeV">—</span></div>
+    <div class="setRow"><label>يمين/شمال</label><input id="setX" type="range" min="0" max="100" step="0.5"><span id="setXV">—</span></div>
+    <div class="setRow"><label>فوق/تحت</label><input id="setY" type="range" min="0" max="100" step="0.5"><span id="setYV">—</span></div>
+    <div class="setBtns"><button id="setExit">خروج للقائمة</button><button id="setReset">رجّع الأصلي</button><button id="setDone">تم</button></div>
+  </div>
+
+  <!-- touch controls: shown only on touch devices -->
+  <div id="touch">
+    <div id="stickBase"><div id="stickKnob"></div></div>
+    <button id="btnFire" class="tbtn" aria-label="ضرب"><img class="bi" src="./assets/ui/btn/heavy-bullets.svg" alt=""></button>
+    <button id="btnAim" class="tbtn" aria-label="سكوب"><img class="bi" src="./assets/ui/btn/crosshair.svg" alt=""></button>
+    <button id="btnGear" class="tbtn gear">⚙</button>
+    <button id="btnReload" class="tbtn small" aria-label="تعبئة"><img class="bi" src="./assets/ui/btn/reload-gun-barrel.svg" alt=""></button>
+    <button id="btnCrouch" class="tbtn small" aria-label="توطي"><img class="bi" src="./assets/ui/btn/kneeling.svg" alt=""></button>
+    <button id="btnProne" class="tbtn small" aria-label="نوم"><img class="bi prone" src="./assets/ui/btn/kneeling.svg" alt=""></button>
+    <button id="btnJump" class="tbtn small" aria-label="نطة">نطة</button>
+  </div>
+</div>
+
+<!-- ======================= MENU ======================= -->
+<div id="menu">
+  <div id="credits" class="hidden">
+    <div class="setHead">حقوق وتراخيص<button id="credClose">✕</button></div>
+    <div class="credRow">Animated Rifle, its sleeves and its gloves &mdash; <b>teenjust500</b>, rifle model by AngelicPitFiend, licensed under Creative Commons Attribution</div>
+    <div class="credNote">Every other asset is listed with its author and licence in SOURCES.md, inside the game folder.</div>
+    <div class="setBtns"><button id="credDone">تم</button></div>
+  </div>
+
+  <div id="menuBg"></div>
+  <canvas id="charPreview" width="300" height="700"></canvas>
+  <div class="menuWrap">
+    <div class="brand">
+      <h1>DUST<span>.</span></h1>
+      <p class="tag">شوتر منظور أول — ساحة حاويات</p>
+    </div>
+    <nav class="menuList" id="menuList">
+      <button class="row" id="btnSolo"><i class="bar"></i><span class="txt"><span class="lbl">العب لوحدك مع البوتات</span><span class="cap">SOLO — BOTS</span></span><i class="u"></i></button>
+      <button class="row" id="btnWar"><i class="bar"></i><span class="txt"><span class="lbl">حرب دبابات — مصر × الأرجنتين</span><span class="cap">WAR — EGYPT × ARGENTINA</span></span><i class="u"></i></button>
+      <button class="row" id="btnMap"><i class="bar"></i><span class="txt"><span class="lbl">الماب <b id="mapName">طوكيو</b></span><span class="cap">MAP</span></span><span class="chev">‹</span><i class="u"></i></button>
+      <button class="row" id="btnHost"><i class="bar"></i><span class="txt"><span class="lbl">افتح غرفة جديدة</span><span class="cap">HOST ROOM</span></span><i class="u"></i></button>
+      <button class="row" id="btnLanHost"><i class="bar"></i><span class="txt"><span class="lbl">استضافة على الهوت سبوت</span><span class="cap">HOTSPOT HOST</span></span><i class="u"></i></button>
+      <button class="row" id="btnCredits"><i class="bar"></i><span class="txt"><span class="lbl">حقوق وتراخيص</span><span class="cap">CREDITS</span></span><i class="u"></i></button>
+      <button class="row" id="btnLanJoin"><i class="bar"></i><span class="txt"><span class="lbl">انضمام بكود</span><span class="cap">JOIN WITH CODE</span></span><i class="u"></i></button>
+    </nav>
+    <div id="rooms"></div>
+    <div id="mapPick" class="hidden"></div>
+    <button id="btnRefresh" class="mini hidden">تحديث</button>
+    <div id="lanBox" class="hidden">
+      <div id="lanStep" class="lanStep"></div>
+      <div id="lanQR"></div>
+      <textarea id="lanCode" spellcheck="false" autocomplete="off"></textarea>
+      <div class="lanBtns">
+        <button id="lanScan" class="mini">امسح QR بالكاميرا</button>
+        <button id="lanCopy" class="mini">انسخ الكود</button>
+        <button id="lanGo" class="mini">كمّل</button>
+        <button id="lanCancel" class="mini">إلغاء</button>
+      </div>
+      <div id="lanStat" class="netstat"></div>
+    </div>
+    <div id="netStat" class="netstat"></div>
+    <div id="scanOv" class="hidden">
+      <video id="scanVid" playsinline muted></video>
+      <div class="scanHint">وجّه الكاميرا ناحية كود QR</div>
+      <button id="scanCancel" class="mini">إلغاء</button>
+    </div>
+  </div>
+  <div class="hairline"><span>اختر من القائمة · ESC للخروج</span></div>
+</div>
+
+<!-- ======================= END SCREEN ======================= -->
+<div id="endScreen" class="hidden">
+  <div class="endCard">
+    <h2 id="endTitle">فزت</h2>
+    <div id="endStats"></div>
+    <button id="btnAgain" class="big">العب تاني</button>
+  </div>
+</div>
+
+<!-- ======================= LOADER ======================= -->
+<div id="loader">
+  <div class="loadBox">
+    <div class="loadTitle">DUST</div>
+    <div class="loadBarWrap"><i id="loadBar"></i></div>
+    <div id="loadTxt">بنحمّل الأصول… 0%</div>
+  </div>
+</div>
+
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

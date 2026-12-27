@@ -1,0 +1,278 @@
+// First-person viewmodel: the delivered "Animated Rifle" (teenjust500, CC BY 4.0), used as it
+// came. It is a complete viewmodel in one file: weapon, sleeves and gloves skinned to one
+// 89-joint rig, its own authored eye (camera_01) and five clips.
+//
+// It is loaded here with its own GLTFLoader parse and its own AnimationMixer, deliberately not
+// cloned from the character's rig: a clone loses the scene root's transform, which is what made
+// the same placement numbers read correctly in the harness and wrongly in the game.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const MODEL_URL = './assets/models/animated-rifle.glb';
+
+// dark tactical cloth: the shipped sleeve and glove are pale, which reads as white slabs against a
+// dark street. This multiplies into the material colour only; the maps keep every fold.
+const VM_TINT = 0.42;
+
+export function attachRifle({ rig, scene, assets, holders, skelClone, debug }) {
+  const ar = assets.gltf.animRifle;
+  if (!ar) return null;
+
+  // Placed by the file's own authored eye. camera_01 sits at (0, 34.00, 0) file units and looks
+  // down +Z with +Y up, so a 180 deg yaw puts the barrel on the view axis, and lifting by
+  // 34.00 * 0.03676 = 1.2498 m puts that eye exactly on the camera origin. The half metre is the
+  // push along the view axis that backs the eye off the rear sight.
+  // Hip-fire placement, derived from the joints rather than dialled. From the approved camera_01
+  // solve (eye on the origin, 180 yaw, 0.03676), in this order:
+  //   1. depth: the assembly is pulled 0.30 m toward the eye, which carries the open cut rims of
+  //      the sleeves behind the near plane so only the wrists and gloves stay in frame;
+  //   2. pitch 23.8 deg about the rear-sight joint (camera_01's world position) and a 1.2x scale
+  //      about the group origin, solved so the muzzle lands on the reference's muzzle point;
+  //      then a -45 deg cant about the bore (the line through the rear sight and the muzzle), which
+  //      swings the forearm down so it leaves the bottom edge just past the wrist instead of lying
+  //      across the frame, and leaves both reference points exactly where they are;
+  //   3. translate in x/y so the rear-sight joint sits on the reference's rear-sight point.
+  // The two reference points, measured off the Call of Duty Mobile stills in NDC: muzzle
+  // (0.19, 0.40), rear sight (0.46, -0.22). Both land within 0.00 of that in the render.
+  const VM_LAND = { s: 0.044112, p: [1.7199, -0.3872, -1.3533], q: [-0.5899, 0.7771, 0.2193, 0.0045] };
+  const VM_PORT = { s: 0.02757, p: [1.0043, 0.0237, -2.2086], q: [-0.552, 0.5879, 0.5437, 0.2325] };
+  // aim down the sights: its own pose, solved so the rear sight sits dead in the middle of the
+  // frame and the bore runs down the crosshair, upright (no hip cant) at the same near plane.
+  const VM_ADS_LAND = { s: 0.044112, p: [0, -1.4652, -1.1705], q: [-0.0056, 0.9929, 0.1073, -0.0517] };
+  const VM_ADS_PORT = { s: 0.02757, p: [0, -0.8898, -2.145], q: [-0.0083, 0.9859, 0.1591, -0.0513] };
+  const VM_SCALE = VM_LAND.s, VM_POS = VM_LAND.p, VM_QUAT = VM_LAND.q;
+  const vm = new THREE.Group();
+  vm.scale.setScalar(VM_SCALE);
+  vm.position.set(VM_POS[0], VM_POS[1], VM_POS[2]);
+  vm.quaternion.set(VM_QUAT[0], VM_QUAT[1], VM_QUAT[2], VM_QUAT[3]);
+  vm.userData.solve = { scale: VM_SCALE, pos: VM_POS.slice(), quat: VM_QUAT.slice() };
+  rig.add(vm);
+
+  // neutral studio environment, matched to the Sketchfab preview: grey walls and softboxes.
+  // The sunset sky that lights the city washes the rifle orange and kills its own PBR.
+  scene.environment = assets.hdriStudio || assets.hdri || null;
+  if ('environmentIntensity' in scene) scene.environmentIntensity = 1.0;
+  for (const h of holders) if (h) h.visible = false;
+
+  // The API main.js holds is returned immediately; every method is a no-op until the parse
+  // lands, so nothing can call into a half-built viewmodel.
+  let live = null;
+  const api = {
+    ready: false,
+    // the pose is derived in the landscape frame (844x390). A portrait viewport has a narrower
+    // horizontal frustum, so the same sideways offset would throw the weapon off the right edge:
+    // scale x by the aspect, which keeps the rear sight and muzzle on the same NDC points.
+    // Two solved placements, same derivation, one per frame shape: the reference points are NDC
+    // points, so the world offsets differ between the wide landscape frustum and the narrow
+    // portrait one. Landscape is the pose that was signed off; portrait is the same chain solved
+    // with the portrait aspect, which keeps the weapon in frame instead of off the right edge.
+    setAspect: a => {
+      const t = (a >= 1) ? VM_LAND : VM_PORT;
+      const ad = (a >= 1) ? VM_ADS_LAND : VM_ADS_PORT;
+      vm.position.set(t.p[0], t.p[1], t.p[2]);
+      vm.quaternion.set(t.q[0], t.q[1], t.q[2], t.q[3]);
+      vm.scale.setScalar(t.s);
+      if (vm.userData.home) { vm.userData.home.p.copy(vm.position); vm.userData.home.r.copy(vm.rotation); }
+      vm.userData.ads = { p: new THREE.Vector3(ad.p[0], ad.p[1], ad.p[2]), q: new THREE.Quaternion(ad.q[0], ad.q[1], ad.q[2], ad.q[3]) };
+    },
+    group: vm,
+    clips: [],
+    tick: dt => { if (live) live.tick(dt); },
+    shoot: () => { if (live) live.shoot(); },
+    reload: secs => { if (live) live.reload(secs); },
+    watch: () => { if (live) live.watch(); },
+    hide: () => { if (live) live.hide(); },
+  };
+
+  new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load(MODEL_URL, gltf => {
+    live = build(gltf, vm, rig, debug);
+    api.clips = live.clips;
+    api.ready = true;
+    if (debug) console.log('[vm] ready', api.clips);
+  }, undefined, err => { console.error('[vm] load failed', err); });
+
+  return api;
+}
+
+function build(gltf, vm, rig, debug) {
+  const g = gltf.scene;
+  const animations = gltf.animations || [];
+  g.traverse(n => {
+    if (!n.isMesh) return;
+    n.frustumCulled = false;
+    n.castShadow = false;
+    n.receiveShadow = false;
+    n.renderOrder = 10;
+  });
+  vm.add(g);
+
+  // The sleeve and glove ship a metalness map that is one flat colour: a 1-bit 1024x1024 PNG
+  // holding a single white pixel, so the fabric is declared 100% metal and its own cloth texture
+  // never shows. Colour, roughness, normal and occlusion maps are untouched.
+  g.traverse(n => {
+    if (!n.isMesh || !n.material) return;
+    const mn = n.material.name || '';
+    if (!/sleeve|glove/i.test(mn)) return;
+    n.material.metalness = 0;
+    n.material.metalnessMap = null;
+    // the shipped sleeves are pale, which reads as white slabs against a dark street: tint the
+    // cloth dark and slightly cool. The colour map, roughness, normal and occlusion are untouched,
+    // so the fabric keeps its folds and only its value changes.
+    if (VM_TINT !== 1) n.material.color = new THREE.Color(VM_TINT * 0.92, VM_TINT * 0.95, VM_TINT);
+    n.material.needsUpdate = true;
+  });
+
+  const mixer = new THREE.AnimationMixer(g);
+  const find = n => animations.find(c => (c.name || '').endsWith(n));
+  const clips = {
+    take: find('Take'), shoot: find('Shoot'), reload: find('Reload'),
+    watch: find('Watch'), hide: find('Hide'),
+  };
+  // The Reload clip is 5.625 s with dead air at both ends: the magazine-out beat is at 3.6 s and
+  // the magazine-in beat at 5.1 s. Play the 3.15 s to 5.25 s window, which is both beats and
+  // nothing else: 2.10 s at 30 fps. The game time-scales it into its reload window.
+  if (clips.reload) clips.reload = THREE.AnimationUtils.subclip(clips.reload, 'ReloadBeats', 95, 158, 30);
+
+  const idle = clips.take ? mixer.clipAction(clips.take) : null;
+  // The idle clip is held on one frame, not played: playing it is what read as the weapon
+  // shaking and breathing on its own. Evaluate the held frame first, then freeze it.
+  const toIdle = () => {
+    mixer.stopAllAction();
+    if (!idle) return;
+    idle.reset(); idle.play();
+    mixer.setTime(0.8333);
+    idle.paused = true;
+  };
+  toIdle();
+  let shootAct = null, reloadAct = null;
+  const oneShot = c => {
+    if (!c) return null;
+    const a = mixer.clipAction(c);
+    a.reset(); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.play();
+    return a;
+  };
+  mixer.addEventListener('finished', e => {
+    if (e.action === shootAct) { shootAct = null; toIdle(); }
+    else if (e.action === reloadAct) { reloadAct = null; toIdle(); }
+  });
+
+  if (debug) {
+    vm.updateMatrixWorld(true);
+    const centre = new THREE.Vector3();
+    new THREE.Box3().setFromObject(g).getCenter(centre);
+    console.log('[vm] centre', centre.toArray().map(v => +v.toFixed(2)).join(','));
+  }
+
+  // Rain on the weapon. The viewmodel is drawn in its own scene, so the world's rain never
+  // crosses it. It goes on as its own layer of streaks in front of the lens: the rifle's own
+  // materials are left exactly as the asset shipped them.
+  const NR = 110, LEN = new Float32Array(NR), SPD = new Float32Array(NR);
+  const rp = new Float32Array(NR * 6);
+  for (let i = 0; i < NR; i++) {
+    const x = (Math.random() - 0.5) * 1.7, y = (Math.random() - 0.5) * 1.3, z = -0.30 - Math.random() * 1.5;
+    const l = 0.10 + Math.random() * 0.14;
+    LEN[i] = l; SPD[i] = 1.5 + Math.random() * 1.3;
+    rp[i * 6] = x; rp[i * 6 + 1] = y; rp[i * 6 + 2] = z;
+    rp[i * 6 + 3] = x + 0.016; rp[i * 6 + 4] = y - l; rp[i * 6 + 5] = z;
+  }
+  const rGeo = new THREE.BufferGeometry();
+  rGeo.setAttribute('position', new THREE.BufferAttribute(rp, 3));
+  const rMat = new THREE.LineBasicMaterial({
+    color: 0xc9dcf2, transparent: true, opacity: 0.30, blending: THREE.AdditiveBlending,
+    depthWrite: false, depthTest: false, fog: false,
+  });
+  const streaks = new THREE.LineSegments(rGeo, rMat);
+  streaks.frustumCulled = false; streaks.renderOrder = 12;
+  rig.add(streaks);
+  const stepRain = dt => {
+    const a = rGeo.attributes.position.array;
+    for (let i = 0; i < NR; i++) {
+      const o = i * 6, d = SPD[i] * dt;
+      a[o + 1] -= d; a[o + 4] -= d;
+      if (a[o + 4] < -0.62) {
+        const ny = 0.55 + Math.random() * 0.30, l = LEN[i];
+        const x = (Math.random() - 0.5) * 1.7, z = -0.30 - Math.random() * 1.5;
+        a[o] = x; a[o + 1] = ny; a[o + 2] = z;
+        a[o + 3] = x + 0.016; a[o + 4] = ny - l; a[o + 5] = z;
+      }
+    }
+    rGeo.attributes.position.needsUpdate = true;
+  };
+
+  // Wet metal: small metal beads on the weapon's own surface, lit by the studio environment, so
+  // what shows is a specular glint on metal and not a particle.
+  const rifleMeshes = [];
+  g.traverse(n => {
+    if (!n.isMesh || !n.material) return;
+    if (/sleeve|glove/i.test(n.material.name || '')) return;
+    rifleMeshes.push(n);
+  });
+  const NB = 14;
+  const beadGeo = new THREE.SphereGeometry(1, 8, 6);
+  const beads = [], beadState = [];
+  for (let i = 0; i < NB; i++) {
+    const m = new THREE.Mesh(beadGeo, new THREE.MeshStandardMaterial({
+      color: 0xffffff, metalness: 1.0, roughness: 0.05, envMapIntensity: 3.0,
+      transparent: true, opacity: 0, depthWrite: false, fog: false,
+    }));
+    m.renderOrder = 11; m.frustumCulled = false; m.visible = false;
+    vm.add(m);
+    beads.push(m);
+    beadState.push({ life: 0, age: 0, max: 1, delay: Math.random() * 1.2 });
+  }
+  const cam = rig.parent || null;
+  const _c = new THREE.Vector3(), _v = new THREE.Vector3();
+  const placeBead = i => {
+    const m = beads[i];
+    if (!rifleMeshes.length || !cam) return false;
+    for (let tries = 0; tries < 12; tries++) {
+      const mesh = rifleMeshes[(Math.random() * rifleMeshes.length) | 0];
+      const attr = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.position;
+      if (!attr || !attr.count) continue;
+      const k = (Math.random() * attr.count) | 0;
+      _v.fromBufferAttribute(attr, k).applyMatrix4(mesh.matrixWorld);
+      _c.setFromMatrixPosition(mesh.matrixWorld);
+      if (_v.distanceTo(cam.position) >= _c.distanceTo(cam.position)) continue;
+      m.position.copy(vm.worldToLocal(_v.clone()));
+      m.scale.setScalar(0.10 + Math.random() * 0.10);
+      m.rotation.set(Math.random() * 6.28, Math.random() * 6.28, 0);
+      return true;
+    }
+    return false;
+  };
+  const stepDrops = dt => {
+    for (let i = 0; i < NB; i++) {
+      const s = beadState[i], m = beads[i];
+      if (s.life <= 0) {
+        s.delay -= dt;
+        if (s.delay > 0) { m.visible = false; continue; }
+        if (!placeBead(i)) { s.delay = 0.25; m.visible = false; continue; }
+        s.max = 0.55 + Math.random() * 0.95;
+        s.life = s.max; s.age = 0; m.visible = true;
+      }
+      s.life -= dt; s.age += dt;
+      const rise = Math.min(1, s.age / 0.05);
+      const dry = Math.min(1, Math.max(0, s.life / 0.3));
+      m.material.opacity = 0.95 * rise * dry;
+      const k = 0.82 + 0.18 * dry;
+      m.scale.setScalar((0.10 + 0.10 * ((i * 37) % 10) / 10) * k);
+      if (s.life <= 0) { m.visible = false; s.delay = Math.random() * 1.1; }
+    }
+  };
+
+  return {
+    tick: dt => { mixer.update(dt); stepRain(dt); stepDrops(dt); },
+    shoot: () => { shootAct = oneShot(clips.shoot); },
+    // The trimmed reload beat clip is 2.10 s; the game time-scales it to fill its own window,
+    // so a 2.5 s window plays it at 0.84x instead of cutting it off halfway.
+    reload: secs => {
+      reloadAct = oneShot(clips.reload);
+      if (reloadAct && secs > 0.1) reloadAct.timeScale = clips.reload.duration / secs;
+    },
+    watch: () => { oneShot(clips.watch); },
+    hide: () => { oneShot(clips.hide); },
+    clips: Object.keys(clips).map(k => clips[k] && clips[k].name + ':' + clips[k].duration.toFixed(3)).filter(Boolean),
+    group: vm,
+  };
+}
